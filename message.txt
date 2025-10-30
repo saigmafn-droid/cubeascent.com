@@ -1,0 +1,855 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>The Ascent - Tower Climber</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap');
+        /* Custom retro style */
+        body {
+            background-color: #1a1a2e; /* Deep space blue */
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            min-height: 100vh;
+            margin: 0;
+            font-family: 'Press Start 2P', monospace;
+            color: #e94560; /* Neon red */
+        }
+        
+        .game-container {
+            border: 8px solid #000;
+            box-shadow: 0 0 30px rgba(233, 69, 96, 0.7), inset 0 0 10px rgba(255, 255, 255, 0.3);
+            background-color: #16213e; /* Darker blue */
+            border-radius: 8px;
+            overflow: hidden;
+            width: fit-content;
+        }
+
+        canvas {
+            display: block;
+            background-color: #0f3460; /* Sky blue/dark effect */
+        }
+
+        .info-panel {
+            padding: 1rem;
+            text-align: center;
+            font-size: 0.6rem;
+            color: #53d86b; /* Bright green */
+        }
+
+        .message-box {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            background-color: rgba(255, 255, 255, 0.95);
+            color: #000;
+            padding: 20px 40px;
+            border: 4px solid #000;
+            box-shadow: 10px 10px 0 #000;
+            text-align: center;
+            z-index: 1000;
+            border-radius: 4px;
+        }
+
+        .message-box h2 {
+            font-size: 1.2rem;
+            margin-bottom: 10px;
+            color: #e94560;
+        }
+
+        .message-box button {
+            background-color: #53d86b;
+            color: #000;
+            border: 2px solid #000;
+            padding: 8px 16px;
+            cursor: pointer;
+            margin-top: 10px;
+            font-family: 'Press Start 2P', monospace;
+            transition: background-color 0.1s;
+        }
+
+        .message-box button:hover:not(:disabled) {
+            background-color: #2b7a0b;
+            color: #fff;
+        }
+        
+        /* Style for disabled skin buttons */
+        .message-box button:disabled {
+            background-color: #ccc;
+            color: #666;
+            cursor: not-allowed;
+            filter: grayscale(100%);
+        }
+    </style>
+</head>
+<body>
+
+    <div class="game-container">
+        <canvas id="gameCanvas"></canvas>
+        <div class="info-panel">
+            <p id="scoreText">Height: 0m</p>
+            <p>Controls: <span style="color: #e94560;">A/D</span> or <span style="color: #e94560;">&larr;/&rarr;</span> to Move, <span style="color: #e94560;">SPACE</span> to Jump, <span style="color: #e94560;">P</span> to Pause</p>
+        </div>
+    </div>
+
+    <div id="messageBox" class="message-box hidden" style="display: none;">
+ 
+        <h2 id="messageTitle">Game Over!</h2>
+        <p id="messageContent">You fell from a great height!</p>
+        
+        <h3 class="text-xs mt-4 mb-2" style="color: #1a1a2e; font-size: 0.8rem; font-family: 'Press Start 2P', monospace;">--- Skins ---</h3>
+        <div id="skinOptions" class="flex flex-col items-center max-h-48 overflow-y-auto p-2 border-2 border-gray-500 bg-gray-100">
+            <!-- Skins will be rendered here -->
+        </div>
+   
+      
+        <button id="startButton" onclick="startGame()">Retry / Start Game</button>
+    </div>
+
+    <script type="module">
+        // --- FIREBASE IMPORTS ---
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, doc, getDoc, setDoc, updateDoc } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+        // Constants for the game
+        const TOWER_HEIGHT_METERS = 10000; // Target height in meters (10km)
+        const TOWER_HEIGHT_PIXELS = TOWER_HEIGHT_METERS * 10; // 100,000 pixels in game world
+        const CANVAS_WIDTH = 400;
+        const CANVAS_HEIGHT = 600;
+        const WIN_PLATFORM_Y = 45; // Y coordinate for the top edge of the final platform
+
+        // Player properties
+        const PLAYER_SIZE = 20;
+        const PLAYER_SPEED = 5;
+        const GRAVITY = 0.5;
+        const JUMP_STRENGTH = -14; 
+        const FALLBACK_COLOR = '#ff9a00';
+        // Platform properties
+        const PLATFORM_COLOR = '#ffffff';
+        const PLATFORM_SPIKE_COLOR = '#ff0000'; // Red for spikes
+        const PLATFORM_MOVING_COLOR = '#00ffff'; // Cyan for moving
+        const PLATFORM_MIN_WIDTH = 70;
+        const PLATFORM_MAX_WIDTH = 180;
+        const PLATFORM_HEIGHT = 10;
+        const PLATFORM_Y_SPACING_MIN = 80;
+        const PLATFORM_Y_SPACING_MAX = 120;
+        // Moving platform properties
+        const MOVING_PLATFORM_SPEED = 1.5;
+        const MOVING_DISTANCE = 150; // Distance platform travels horizontally
+        
+        // Spike properties
+        const SPIKE_WIDTH = 10;
+        // Rocket properties (UPDATED to use velocity for slower launch)
+        const ROCKET_WIDTH = 15;
+        const ROCKET_HEIGHT = 30;
+        // Calculated initial velocity needed to travel approx 150m (1500 pixels) with GRAVITY (0.5)
+        const ROCKET_INITIAL_VELOCITY = -40;
+        // --- SKIN DEFINITIONS ---
+        const SKINS = [
+            { id: 'default', color: FALLBACK_COLOR, name: 'Original Cube', unlockHeight: 0 }, // Unlocked by default
+            { id: 'ruby', color: '#e94560', name: 'Ruby', unlockHeight: 1000 },
+            { id: 'emerald', color: '#53d86b', name: 'Emerald', unlockHeight: 2500 },
+            { id: 'sapphire', color: '#00bfff', 
+            name: 'Sapphire', unlockHeight: 5000 },
+            { id: 'obsidian', color: '#333333', name: 'Obsidian', unlockHeight: 7500 }
+        ];
+        const initialUserData = {
+            selectedSkinId: 'default',
+            unlockedSkins: ['default'],
+            maxHeightMeters: 0,
+        };
+        // Global variables
+        let canvas, ctx;
+        let player;
+        let platforms = [];
+        let rockets = []; // Array for rocket power-ups
+        let cameraY = 0; // Vertical scroll offset
+        let keys = {};
+        let gameState = 'loading'; // Start in loading state
+        
+        // --- FIREBASE GLOBALS ---
+        let app, db, auth;
+        let userId = 'anon';
+        let userData = { ...initialUserData }; // Holds skin data and max height
+        let isAuthReady = false;
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+        const firebaseConfig = typeof __firebase_config !== 'undefined' ?
+        JSON.parse(__firebase_config) : null;
+        const initialAuthToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
+        
+        const userDataPath = (uid) => `artifacts/${appId}/users/${uid}/userData/profile`;
+        // --- FIREBASE HELPER FUNCTIONS ---
+        async function loadUserData() {
+            if (!isAuthReady || !db) return;
+            try {
+                const docRef = doc(db, userDataPath(userId));
+                const docSnap = await getDoc(docRef);
+
+                if (docSnap.exists()) {
+                    userData = docSnap.data();
+                } else {
+                    // Initialize new user data
+                    userData = { ...initialUserData };
+                    await setDoc(docRef, userData);
+                }
+                
+                // Update player color based on loaded data (used for the placeholder player before starting)
+                const skin = SKINS.find(s => s.id === userData.selectedSkinId);
+                if (skin) {
+                    player.color = skin.color;
+                } else {
+                    player.color = FALLBACK_COLOR;
+                    userData.selectedSkinId = 'default';
+                }
+                
+                gameState = 'paused';
+                showMessageBox('Welcome Back!', `Your highest ascent is ${userData.maxHeightMeters}m!`);
+                
+            } catch (error) {
+                console.error("Error loading user data:", error);
+            }
+        }
+
+        async function saveUserData(newMaxHeightMeters) {
+            if (!isAuthReady || !db) return;
+            let updated = false;
+
+            // 1. Update max height if higher
+            if (newMaxHeightMeters > userData.maxHeightMeters) {
+                userData.maxHeightMeters = newMaxHeightMeters;
+                updated = true;
+                
+                // 2. Check for newly unlocked skins
+                SKINS.forEach(skin => {
+                    if (!userData.unlockedSkins.includes(skin.id) && userData.maxHeightMeters >= skin.unlockHeight) {
+                        userData.unlockedSkins.push(skin.id);
+                       
+                        updated = true;
+                        // Show a message when a skin is unlocked (will show on next start screen)
+                        console.log(`Skin unlocked: ${skin.name}`); 
+                    }
+            
+                });
+            }
+
+            if (updated) {
+                try {
+                    const docRef = doc(db, userDataPath(userId));
+                    await updateDoc(docRef, userData);
+                } catch (error) {
+                    console.error("Error saving user data:", error);
+                }
+            }
+        }
+        
+        // --- GAME OBJECTS ---
+
+        class Player {
+            constructor(x, y) {
+                this.x = x;
+                this.y = y;
+                this.width = PLAYER_SIZE;
+                this.height = PLAYER_SIZE;
+                this.vx = 0;
+                this.vy = 0;
+                this.grounded = false;
+                this.maxHeightReached = y;
+                this.rotationAngle = 0; 
+                // Color is determined by global userData
+                this.color = SKINS.find(s => s.id === userData.selectedSkinId)?.color ||
+                FALLBACK_COLOR;
+            }
+
+            update() {
+                // Apply gravity (Only apply if not currently in a super-boost/high-velocity state from rocket)
+                this.vy += GRAVITY;
+                // Handle horizontal movement
+                if (keys['a'] || keys['A'] || keys['ArrowLeft']) {
+                    this.vx = -PLAYER_SPEED;
+                } else if (keys['d'] || keys['D'] || keys['ArrowRight']) {
+                    this.vx = PLAYER_SPEED;
+                } else {
+                    this.vx = 0;
+                }
+
+                // Handle jumping
+                if (keys[' '] && this.grounded) {
+                    this.vy = JUMP_STRENGTH;
+                    this.grounded = false;
+                    keys[' '] = false; // Consume jump
+                }
+
+                // Apply velocity
+                this.x += this.vx;
+                this.y += this.vy;
+
+                // Keep player within horizontal bounds
+                if (this.x < 0) {
+                    this.x = 0;
+                }
+                if (this.x + this.width > CANVAS_WIDTH) {
+                    this.x = CANVAS_WIDTH - this.width;
+                }
+                
+                // --- Rotation Logic ---
+                if (this.grounded) {
+                    // Reset rotation when standing
+                    this.rotationAngle = 
+                    0;
+                } else {
+                    // Spin when airborne 
+                    this.rotationAngle += 0.1 * (this.vx / PLAYER_SPEED); // Spin faster if moving faster
+                }
+                
+                // Track max height
+                this.maxHeightReached = Math.min(this.maxHeightReached, this.y);
+                // Check win condition
+                if (this.y <= WIN_PLATFORM_Y) {
+                    gameState = 'won';
+                    showMessageBox('Victory!', `You climbed the ${TOWER_HEIGHT_METERS}m tower!`);
+                }
+
+                // Check lose condition
+                if (this.y > cameraY + CANVAS_HEIGHT + 100) {
+                    gameState = 'lost';
+                    showMessageBox('Game Over!', 'You fell into the abyss! Better luck next ascent.');
+                }
+            }
+
+            draw() {
+                ctx.save();
+                // Calculate center of the player relative to the camera
+                const centerX = this.x + this.width / 2;
+                const centerY = this.y - cameraY + this.height / 2;
+                // Translate to the center of the player, rotate, and then translate back
+                ctx.translate(centerX, centerY);
+                ctx.rotate(this.rotationAngle);
+                
+                // Draw the cube centered at (0, 0) of the rotated context
+                ctx.fillStyle = this.color;
+                ctx.fillRect(-this.width / 2, -this.height / 2, this.width, this.height);
+
+                ctx.restore(); 
+            }
+        }
+
+        class Platform {
+            constructor(x, y, width, isStart) {
+                this.x = x;
+                this.y = y;
+                this.width = width;
+                this.height = PLATFORM_HEIGHT;
+                this.hasSpike = false; 
+                this.spikeXs = [];       
+                this.isMoving = false;
+                this.color = isStart ? '#53d86b' : PLATFORM_COLOR; 
+                this.startX = x; 
+                this.lastX = x;
+            }
+            
+            setMoving() {
+                this.isMoving = true;
+                this.color = PLATFORM_MOVING_COLOR;
+                this.movementDir = (Math.random() < 0.5) ? 1 : -1; 
+                this.movementOffset = Math.random() * MOVING_DISTANCE;
+            }
+
+            setSingleSpike() {
+                this.hasSpike = true;
+                this.color = PLATFORM_SPIKE_COLOR;
+                
+                const numSpikes = Math.floor(Math.random() * 2) + 2; 
+                const maxSpikeStart = this.width - SPIKE_WIDTH;
+                let spikePositions = new Set();
+                while (spikePositions.size < numSpikes) {
+                    const newSpikePos = Math.random() * (maxSpikeStart);
+                    let valid = true;
+                    
+                    for (const existingPos of spikePositions) {
+                        if (Math.abs(newSpikePos - existingPos) < SPIKE_WIDTH * 1.5) { 
+                            valid = false;
+                            break;
+                        }
+                    }
+
+                    if (valid) {
+                        spikePositions.add(Math.floor(newSpikePos / 5) * 5);
+                    }
+                }
+
+                this.spikeXs = Array.from(spikePositions).sort((a, b) => a - b);
+            }
+
+            update() {
+                if (this.isMoving) {
+                    // Use a time-based sine wave for smooth, continuous movement
+                    this.x = this.startX + Math.sin(Date.now() / 1000 * MOVING_PLATFORM_SPEED) * MOVING_DISTANCE * 0.5;
+                    if (this.x < 0) this.x = 0;
+                    if (this.x + this.width > CANVAS_WIDTH) this.x = CANVAS_WIDTH - this.width;
+                }
+            }
+
+            draw() {
+                this.lastX = this.x; // Save previous position before calling update in gameLoop
+                this.update(); // Update position for drawing and collision check
+                
+                ctx.fillStyle = this.color;
+                ctx.fillRect(this.x, this.y - cameraY, this.width, this.height);
+
+                if (this.hasSpike) {
+                    ctx.fillStyle = "#000000";
+                    for (const spikeXOffset of this.spikeXs) {
+                        const sx = this.x + spikeXOffset;
+                        const sy = this.y - cameraY;
+                        
+                        ctx.beginPath();
+                        ctx.moveTo(sx, sy); 
+                        ctx.lineTo(sx + SPIKE_WIDTH / 2, sy - PLATFORM_HEIGHT + 2);
+                        ctx.lineTo(sx + SPIKE_WIDTH, sy); 
+                        ctx.closePath();
+                        ctx.fill();
+                    }
+                }
+            }
+        }
+        
+        // --- ROCKET OBJECT CLASS ---
+        class Rocket {
+            constructor(x, y) {
+             
+                this.x = x;
+                this.y = y;
+                this.width = ROCKET_WIDTH;
+                this.height = ROCKET_HEIGHT;
+                this.initialY = y;
+                this.floatOffset = Math.random() * Math.PI * 2; // Unique starting phase
+            }
+            
+            update() {
+                // Simple floating motion using sine wave
+                this.y = this.initialY + Math.sin(Date.now() / 500 + this.floatOffset) * 10;
+            }
+            
+            draw() {
+                this.update(); // Update position before drawing
+                
+                ctx.save();
+                const screenY = this.y - cameraY;
+                
+                // Rocket Body (Bright pink/red for better visibility)
+                ctx.fillStyle = '#ff2e63';
+                ctx.fillRect(this.x, screenY, this.width, this.height);
+                
+                // Rocket Nose (white/light gray triangle)
+                ctx.beginPath();
+                ctx.moveTo(this.x, screenY);
+                ctx.lineTo(this.x + this.width, screenY);
+                ctx.lineTo(this.x + this.width / 2, screenY - 10);
+                ctx.closePath();
+                ctx.fillStyle = '#ffffff';
+                ctx.fill();
+                // Fire/Exhaust (Neon yellow/gold)
+                ctx.fillStyle = '#ffeb3b';
+                ctx.beginPath();
+                ctx.moveTo(this.x + this.width / 2, screenY + this.height);
+                ctx.lineTo(this.x - 5, screenY + this.height + 10);
+                ctx.lineTo(this.x + this.width + 5, screenY + this.height + 10);
+                ctx.closePath();
+                ctx.fill();
+                
+                ctx.restore();
+            }
+        }
+
+
+        // --- CORE GAME FUNCTIONS ---
+
+        function generatePlatforms() {
+            platforms = [];
+            rockets = []; // Reset rockets array on new game start
+            
+            // Start Platform (bottom)
+            platforms.push(new Platform(0, TOWER_HEIGHT_PIXELS, CANVAS_WIDTH, true));
+            let currentY = TOWER_HEIGHT_PIXELS - 200; 
+
+            // Generate intermediate platforms
+            while (currentY > WIN_PLATFORM_Y + PLATFORM_Y_SPACING_MAX) {
+                const width = Math.random() * (PLATFORM_MAX_WIDTH - PLATFORM_MIN_WIDTH) + PLATFORM_MIN_WIDTH;
+                const x = Math.random() * (CANVAS_WIDTH - width);
+                
+                const newPlatform = new Platform(x, currentY, width, false);
+                if (Math.random() < 0.15) {
+                    newPlatform.setMoving();
+                } 
+                
+                if (Math.random() < 0.10) {
+                    newPlatform.setSingleSpike();
+                }
+
+                // Updated the chance to spawn a rocket from 7% to 5%
+                if (Math.random() < 0.05) { 
+                    const rocketX = x + width / 2 - ROCKET_WIDTH / 2; // Center rocket on platform
+                    const rocketY = currentY - 50;
+                    rockets.push(new Rocket(rocketX, rocketY));
+                }
+                
+                platforms.push(newPlatform);
+                currentY -= Math.random() * (PLATFORM_Y_SPACING_MAX - PLATFORM_Y_SPACING_MIN) + PLATFORM_Y_SPACING_MIN;
+            }
+
+            // Win Platform (top)
+            platforms.push(new Platform(CANVAS_WIDTH / 4, WIN_PLATFORM_Y, CANVAS_WIDTH / 2, true));
+        }
+
+        function handleCollisions() {
+            player.grounded = false;
+            for (const platform of platforms) {
+                // 1. Vertical Collision Check (Landing on top)
+                if (player.x < platform.x + platform.width &&
+                    player.x + player.width > platform.x &&
+                    player.y + player.height <= platform.y 
+                    + player.vy && // Check position BEFORE movement
+                    player.y + player.height + player.vy >= platform.y) { // Check position AFTER movement
+
+                    if (player.vy > 0) { // Only stop if falling down
+                        player.y = platform.y - player.height;
+                        player.vy = 0; 
+                        player.grounded = true; 
+
+                        // --- Spike Collision Check ---
+                        if (platform.hasSpike) {
+                            const playerCenter = player.x + player.width / 2;
+                            for (const spikeXOffset of platform.spikeXs) {
+                                const spikeStart = platform.x + spikeXOffset;
+                                const spikeEnd = platform.x + spikeXOffset + SPIKE_WIDTH;
+
+                                if (playerCenter >= spikeStart && playerCenter <= spikeEnd) {
+                                    gameState = 'lost';
+                                    showMessageBox('Spike Trap!', 'Ouch! You landed right on a hidden spike!');
+                                    // Save the maximum height reached before showing the game over screen
+                                    const currentHeightPixels = TOWER_HEIGHT_PIXELS - player.maxHeightReached;
+                                    const currentHeightMeters = Math.max(0, Math.floor(currentHeightPixels / 10)); 
+                                    saveUserData(currentHeightMeters);
+                                    return; 
+                                }
+                            }
+                        }
+                    }
+                }
+   
+                             
+                // 2. Moving Platform Sync
+                if (player.grounded && platform.isMoving) {
+                    const isStandingOnThisPlatform = (
+                        
+                        player.x < platform.x + platform.width &&
+                        player.x + player.width > platform.x &&
+                        // Check if player's base is exactly on the platform top
+                        Math.abs((player.y + player.height) - platform.y) < 2 
+ 
+                    );
+                    if (isStandingOnThisPlatform) {
+                        // Calculate the horizontal distance the platform moved
+                        const deltaX = platform.x - platform.lastX;
+                        player.x += deltaX;
+                    }
+                }
+            }
+            
+            // --- Rocket Collision Check (NEW) ---
+            for (let i = rockets.length - 1; i >= 0; i--) {
+                
+                const rocket = rockets[i];
+                
+                // AABB collision check between player and rocket
+                if (player.x < rocket.x + rocket.width &&
+                    player.x + player.width > rocket.x &&
+                    player.y < rocket.y + rocket.height &&
+                 
+                    player.y + player.height > rocket.y) {
+                    
+                    // Apply the powerful upward velocity to simulate a boost
+                    player.vy = ROCKET_INITIAL_VELOCITY;
+                    // Nudge player above the rocket so the collision doesn't instantly re-trigger
+                    player.y = rocket.y - player.height;
+                    // Reset max height tracker to the new position if it's higher
+                    player.maxHeightReached = Math.min(player.maxHeightReached, player.y);
+                    // Remove the rocket
+                    rockets.splice(i, 1);
+                }
+            }
+        }
+
+        function updateCamera() {
+            // The camera targets a position relative to the highest point the player has reached
+            const targetY = player.maxHeightReached - CANVAS_HEIGHT / 2;
+            cameraY += (targetY - cameraY) * 0.1; // Smooth camera follow
+            
+            // Clamp camera to prevent showing below the starting platform
+            cameraY = Math.min(cameraY, TOWER_HEIGHT_PIXELS - CANVAS_HEIGHT);
+        }
+
+        function updateScore() {
+            const currentHeightPixels = TOWER_HEIGHT_PIXELS - player.maxHeightReached;
+            const currentHeightMeters = Math.max(0, Math.floor(currentHeightPixels / 10)); 
+            
+            const scoreElement = document.getElementById('scoreText');
+            if (currentHeightMeters < TOWER_HEIGHT_METERS) {
+                scoreElement.textContent = `Height: ${currentHeightMeters}m / ${TOWER_HEIGHT_METERS}m`;
+            } else {
+                scoreElement.textContent = `Height: MAX!
+                (${TOWER_HEIGHT_METERS}m)`;
+                scoreElement.style.color = '#ffeb3b'; 
+            }
+
+            // Check for new max height and save data (this handles unlocks too)
+            if (currentHeightMeters > userData.maxHeightMeters) {
+                saveUserData(currentHeightMeters);
+            }
+        }
+
+        function draw() {
+            ctx.clearRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
+            // Draw background stars/dots
+            ctx.fillStyle = 'rgba(255, 255, 255, 0.2)';
+            for(let i = 0; i < 50; i++) {
+                // Use a parallax effect for stars
+                const starX = (i * 7 + Math.floor(cameraY * 0.1)) % CANVAS_WIDTH;
+                const starY = (i * 12 + Math.floor(cameraY * 0.05)) % CANVAS_HEIGHT; 
+                ctx.fillRect(starX, starY, 2, 2);
+            }
+
+            // Draw platforms
+            for (const platform of platforms) {
+                if (platform.y - cameraY > -platform.height && platform.y - cameraY < CANVAS_HEIGHT + platform.height) {
+                    // Update platform position here, before drawing, so player collision checks work correctly
+       
+                    // Note: platform.draw() calls platform.update() and saves lastX, which is fine
+                    platform.draw();
+                }
+            }
+            
+            // Draw rockets
+            for (const rocket of rockets) {
+                if (rocket.y - cameraY > -rocket.height && rocket.y - cameraY < CANVAS_HEIGHT + rocket.height) {
+               
+                    rocket.draw();
+                }
+            }
+
+
+            // Draw player
+            player.draw();
+        }
+
+        function gameLoop() {
+            if (gameState === 'playing') {
+                player.update();
+                handleCollisions();
+                updateCamera();
+                updateScore();
+                draw();
+                requestAnimationFrame(gameLoop);
+            }
+        }
+        
+        // --- NEW PAUSE FUNCTION ---
+        function pauseGame() {
+            if (gameState === 'playing') {
+                gameState = 'paused';
+                showMessageBox('Paused!', 'Press P or click Resume to continue your ascent.');
+            }
+        }
+
+        // --- UI & INITIALIZATION ---
+
+        async function setupFirebase() {
+            if (!firebaseConfig) {
+                console.error("Firebase config is missing. Cannot use persistence.");
+                gameState = 'paused';
+                showMessageBox('Local Mode', 'Cannot save progress. Firebase config missing.');
+                return;
+            }
+
+            try {
+                app = initializeApp(firebaseConfig);
+                db = getFirestore(app);
+                auth = getAuth(app);
+                
+                if (initialAuthToken) {
+                    await signInWithCustomToken(auth, initialAuthToken);
+                } else {
+                    await signInAnonymously(auth);
+                }
+
+                onAuthStateChanged(auth, (user) => {
+                    if (user) {
+                        userId = user.uid;
+                        isAuthReady = true;
+       
+                        loadUserData();
+                    } else {
+                        userId = crypto.randomUUID(); 
+                        isAuthReady = true;
+        
+                        loadUserData();
+                    }
+                });
+            } catch (error) {
+                console.error("Firebase setup failed:", error);
+                gameState = 'paused';
+                showMessageBox('Error', 'Failed to connect to server. Check console for details.');
+            }
+        }
+
+
+        function showMessageBox(title, content) {
+            document.getElementById('messageTitle').textContent = title;
+            document.getElementById('messageContent').innerHTML = content;
+            
+            // Generate Skin Options
+            const skinsHtml = SKINS.map(skin => {
+                const isUnlocked = userData.unlockedSkins.includes(skin.id);
+                const isSelected = userData.selectedSkinId === skin.id;
+                
+                let buttonClass = 'skin-button p-2 m-1 font-sans text-xs bg-white rounded transition-all duration-100 ease-in-out flex items-center justify-center';
+                let statusText = '';
+                
+                if (isUnlocked) {
+                    buttonClass += isSelected ? ' border-4 border-yellow-500 shadow-xl' : ' border-2 border-gray-400 hover:border-blue-500';
+     
+                    statusText = isSelected ? '<span style="color:#0f3460;">(Equipped)</span>' : '<span style="color:#53d86b;">(Select)</span>';
+                } else {
+                    buttonClass += ' border-2 border-dashed border-gray-500 opacity-60 cursor-not-allowed';
+                    statusText = `<span style="color:#e94560;">(Locked: ${skin.unlockHeight}m)</span>`;
+                }
+
+                // Inline style for the cube color
+                const cubeStyle = `background-color: ${skin.color};
+                width: 14px; height: 14px; display: inline-block; vertical-align: middle; margin-right: 8px; border: 2px solid #000;`;
+                return `
+                    <button class="${buttonClass}" data-skin-id="${skin.id}" ${isUnlocked ?
+                    '' : 'disabled'} onclick="selectSkin('${skin.id}')">
+                        <div style="${cubeStyle}"></div>
+                        ${skin.name} ${statusText}
+                    </button>
+                `;
+            }).join('');
+            
+            document.getElementById('skinOptions').innerHTML = skinsHtml;
+            
+            // Dynamic Button Text based on Game State
+            const startButton = document.getElementById('startButton');
+            if (gameState === 'paused' && player && platforms.length > 0) {
+                startButton.textContent = 'Resume';
+            } else {
+                startButton.textContent = 'Retry / Start Game';
+            }
+
+            document.getElementById('messageBox').style.display = 'block';
+        }
+
+        window.selectSkin = async function(skinId) {
+            if (userData.unlockedSkins.includes(skinId)) {
+                // Find the skin and update player color
+                const skin = SKINS.find(s => s.id === skinId);
+                player.color = skin ? skin.color : FALLBACK_COLOR; 
+                userData.selectedSkinId = skinId;
+                try {
+                    const docRef = doc(db, userDataPath(userId));
+                    await updateDoc(docRef, { selectedSkinId: skinId });
+                } catch (error) {
+                    console.error("Error saving selected skin:", error);
+                }
+                
+                // Refresh the box to show the selection change
+                showMessageBox('Skin Changed!', `Your cube is now the **${skin.name}**!`);
+            }
+        }
+
+
+        function hideMessageBox() {
+            document.getElementById('messageBox').style.display = 'none';
+        }
+
+        window.startGame = function() {
+            if (gameState === 'loading') return;
+            hideMessageBox();
+
+            // Check if we are resuming a paused game (not starting fresh)
+            if (gameState === 'paused' && player && platforms.length > 0 && player.maxHeightReached < TOWER_HEIGHT_PIXELS) {
+                gameState = 'playing';
+                gameLoop(); // Just resume the existing loop
+                return;
+            }
+
+            // Fresh Start or Retry (from 'lost', 'won', or initial 'paused' state)
+            gameState = 'playing';
+            generatePlatforms();
+            cameraY = TOWER_HEIGHT_PIXELS - CANVAS_HEIGHT;
+
+            // Find the starting platform to place the player correctly
+            const startPlatform = platforms.find(p => p.y === TOWER_HEIGHT_PIXELS);
+            if (startPlatform) {
+                player = new Player(startPlatform.x + startPlatform.width / 2 - PLAYER_SIZE / 2, startPlatform.y - PLAYER_SIZE - 1);
+            } else {
+                // Fallback position if start platform isn't found
+                player = new Player(CANVAS_WIDTH / 2 - PLAYER_SIZE / 2, TOWER_HEIGHT_PIXELS - PLAYER_SIZE);
+            }
+            
+            // Ensure player color is set to the currently selected skin
+            const skin = SKINS.find(s => s.id === userData.selectedSkinId);
+            player.color = skin ? skin.color : FALLBACK_COLOR; 
+            
+            player.maxHeightReached = player.y;
+
+            document.getElementById('scoreText').style.color = '#53d86b';
+
+            gameLoop();
+        }
+
+        window.onload = function() {
+            canvas = document.getElementById('gameCanvas');
+            ctx = canvas.getContext('2d');
+            canvas.width = CANVAS_WIDTH;
+            canvas.height = CANVAS_HEIGHT;
+
+            // Initialize player placeholder to prevent errors before data loads
+            player = new Player(CANVAS_WIDTH / 2 - PLAYER_SIZE / 2, TOWER_HEIGHT_PIXELS - PLAYER_SIZE);
+            generatePlatforms(); // Initial platform generation for display
+            
+            // Start loading data
+            setupFirebase();
+            // Input Listeners
+            document.addEventListener('keydown', (e) => {
+                const key = e.key.toLowerCase();
+                
+                if (key === ' ') {
+                    e.preventDefault(); // Prevent spacebar scrolling
+   
+                }
+                
+                // --- PAUSE TOGGLE ---
+                if (key === 'p' && gameState === 'playing') {
+                    pauseGame();
+       
+                } else if (key === 'p' && gameState === 'paused') {
+                    // If paused, 'P' acts like the Resume button
+                    window.startGame(); 
+                }
+                
+                
+                keys[key] = true;
+            });
+            document.addEventListener('keyup', (e) => {
+                keys[e.key.toLowerCase()] = false;
+            });
+        };
+    </script>
+
+</body>
+</html>
